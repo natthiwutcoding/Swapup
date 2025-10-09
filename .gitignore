@@ -8,8 +8,7 @@
 
 # Environment variables
 # ไฟล์เก็บข้อมูลลับ (สำคัญที่สุด)
-.env
-.env.example
+.env*
 
 # Logs
 # ไฟล์ log ที่อาจเกิดขึ้นเวลา npm มีปัญหา

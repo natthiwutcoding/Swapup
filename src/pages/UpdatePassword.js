@@ -1,6 +1,6 @@
 // src/pages/UpdatePassword.js
 
-import { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../supabase';
 
@@ -14,6 +14,7 @@ function UpdatePassword() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
+  const [hasSession, setHasSession] = useState(false);
 
   // ✅ 2. สร้างฟังก์ชัน handleChange เพื่ออัปเดต state
   const handleChange = (e) => {
@@ -24,10 +25,68 @@ function UpdatePassword() {
     }));
   };
 
+  useEffect(() => {
+  (async () => {
+    try {
+      const url = new URL(window.location.href);
+
+      // ✅ กรณี PKCE: ?code=...
+      const code = url.searchParams.get('code');
+      if (code) {
+        const { error } = await supabase.auth.exchangeCodeForSession(code);
+        if (error) {
+          console.error('exchangeCodeForSession error:', error);
+          setError('ลิงก์หมดอายุหรือใช้ไปแล้ว กรุณาขออีเมลรีเซ็ตใหม่');
+        } else {
+          setHasSession(true);
+          // ล้างพารามิเตอร์ code ออกจาก URL
+          url.searchParams.delete('code');
+          window.history.replaceState({}, '', url.pathname + url.search);
+        }
+        return;
+      }
+
+      // ✅ กรณี implicit: #access_token=...&refresh_token=...
+      if (window.location.hash.includes('access_token')) {
+        const h = new URLSearchParams(window.location.hash.slice(1));
+        const access_token = h.get('access_token');
+        const refresh_token = h.get('refresh_token');
+        if (access_token && refresh_token) {
+          const { error } = await supabase.auth.setSession({ access_token, refresh_token });
+          if (error) {
+            console.error('setSession error:', error);
+            setError('ยืนยันสิทธิ์ไม่สำเร็จ กรุณาขออีเมลรีเซ็ตใหม่');
+          } else {
+            setHasSession(true);
+            window.history.replaceState({}, '', window.location.pathname);
+          }
+        }
+        return;
+      }
+
+      // ไม่มีโค้ด/โทเคนใน URL → เช็ก session ปกติ
+      const { data: { session } } = await supabase.auth.getSession();
+      setHasSession(!!session);
+    } catch (e) {
+      console.error(e);
+    }
+  })();
+
+  // เฝ้าดูการเปลี่ยนแปลง session
+  const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+    setHasSession(!!session);
+  });
+  return () => sub.subscription?.unsubscribe();
+}, []);
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
     setSuccessMessage('');
+    if (!hasSession) {
+         setError('ไม่พบสิทธิ์การเข้าใช้งานหน้านี้ โปรดกด “ลืมรหัสผ่าน” ใหม่ แล้วเข้าผ่านลิงก์ในอีเมล');     
+         return;
+   }
 
     // ✅ 3. ตรวจสอบว่ารหัสผ่านตรงกันหรือไม่ (ก่อนทำอย่างอื่น)
     if (formData.password !== formData.confirmPassword) {
@@ -59,6 +118,8 @@ function UpdatePassword() {
       }, 3000);
     }
   };
+
+  
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gray-100">
@@ -94,8 +155,7 @@ function UpdatePassword() {
             
             <button
               type="submit"
-              disabled={loading}
-              className={`w-full text-white font-semibold py-3 rounded-lg transition ${
+              disabled={loading || !hasSession} className={`w-full text-white font-semibold py-3 rounded-lg transition ${
                 loading ? 'bg-gray-500' : 'bg-black hover:bg-gray-800'
               }`}
             >

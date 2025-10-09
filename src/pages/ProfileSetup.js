@@ -5,6 +5,58 @@ import { supabase } from "../supabase";
 import { uploadFileToCloudinary } from "../utils/cloudinary";
 import Select from "react-select";
 
+// Helper function to normalize tags for comparison
+const normalizeTag = (tag) => {
+  if (!tag) return '';
+  
+  // Handle HTML entities and special characters
+  const textarea = document.createElement('textarea');
+  textarea.innerHTML = tag.toString().toLowerCase();
+  let decodedTag = textarea.value;
+  
+  // Replace common tech terms with consistent format
+  decodedTag = decodedTag
+    .replace(/&/g, ' and ')
+    .replace(/\+/g, ' plus ')
+    .replace(/[^\w\sก-๙]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+    
+  // Split into words and sort them to handle different word orders
+  const words = decodedTag.split(' ').filter(word => word.length > 0);
+  
+  // Create variations to check for partial matches
+  const variations = new Set();
+  
+  // Add individual words
+  words.forEach(word => variations.add(word));
+  
+  // Add combinations of words
+  if (words.length > 1) {
+    variations.add(words.join(''));
+    variations.add(words.join(' '));
+  }
+  
+  return Array.from(variations);
+};
+
+// Function to check if tags are similar
+const areTagsSimilar = (tag1, tag2) => {
+  if (!tag1 || !tag2) return false;
+  
+  const norm1 = normalizeTag(tag1);
+  const norm2 = normalizeTag(tag2);
+  
+  // Check if any variation of tag1 matches any variation of tag2
+  return norm1.some(variation1 => 
+    norm2.some(variation2 => 
+      variation1.includes(variation2) || 
+      variation2.includes(variation1) ||
+      variation1 === variation2
+    )
+  );
+};
+
 const presetBanners = [
   {
     name: "Sunset",
@@ -39,9 +91,9 @@ function ProfileSetup() {
   // Tag states
   const [masterTagList, setMasterTagList] = useState([]);
   const [learnTags, setLearnTags] = useState([]);
-  const [customLearnTag, setCustomLearnTag] = useState("");
   const [teachTags, setTeachTags] = useState([]);
-  const [newSkill, setNewSkill] = useState("");
+  const [searchTerm, setSearchTerm] = useState("");
+  const [learnSearchTerm, setLearnSearchTerm] = useState("");
   const [skillLevel, setSkillLevel] = useState("Beginner");
   // UI states
   const [loading, setLoading] = useState(true);
@@ -51,11 +103,11 @@ function ProfileSetup() {
   const [districts, setDistricts] = useState([]);
   const [selectedProvince, setSelectedProvince] = useState(null);
   const [selectedDistrict, setSelectedDistrict] = useState(null);
-  const isLoadingProvinces = false; // ✅ อ่านอย่างเดียว แก้ no-unused-vars
+  const isLoadingProvinces = false; // อ่านอย่างเดียว แก้ no-unused-vars
   const [isLoadingDistricts, setIsLoadingDistricts] = useState(false);
   const [initialProfileData, setInitialProfileData] = useState(null);
 
-  // ✅ 1) โหลดข้อมูลครั้งเดียว
+  // ✅ 1) Load initial data
   useEffect(() => {
     const fetchInitialData = async () => {
       setLoading(true);
@@ -67,17 +119,16 @@ function ProfileSetup() {
         return;
       }
       try {
-        const [tagsRes, provincesRes, profileRes] = await Promise.all([
-          supabase.from("tags").select("name"),
+        const [provincesRes, profileRes] = await Promise.all([
           supabase.from("provinces").select("id, name_th").order("name_th"),
           supabase.from("profiles").select("*").eq("id", user.id).maybeSingle(),
         ]);
 
-        if (tagsRes.error) throw tagsRes.error;
+        // Load tags separately to ensure we always have the latest list
+        await refreshMasterTagList();
+
         if (provincesRes.error) throw provincesRes.error;
         if (profileRes.error) throw profileRes.error;
-
-        setMasterTagList(tagsRes.data.map((tag) => tag.name) || []);
         setProvinces(
           provincesRes.data.map((p) => ({ value: p.id, label: p.name_th }))
         );
@@ -240,20 +291,43 @@ function ProfileSetup() {
   };
 
   // Handlers
-  const handleAddTeachSkill = () => {
-    if (newSkill.trim() === "") return;
-    if (
-      teachTags.some(
-        (tag) =>
-          (tag?.skill || tag).toString().toLowerCase() ===
-          newSkill.trim().toLowerCase()
-      )
-    ) {
-      alert("คุณได้เพิ่มทักษะนี้ไปแล้ว");
+  const handleAddTeachSkill = async () => {
+    const skill = searchTerm.trim();
+    if (!skill) return;
+    
+    // Check if skill already exists in current tags (normalized comparison)
+    const skillExists = teachTags.some(
+      tag => areTagsSimilar(tag?.skill || tag, skill)
+    );
+    
+    if (skillExists) {
+      alert("คุณได้เพิ่มทักษะนี้ไปแล้ว (หรือมีทักษะที่คล้ายกันอยู่แล้ว)");
       return;
     }
-    setTeachTags([...teachTags, { skill: newSkill.trim(), level: skillLevel }]);
-    setNewSkill("");
+    
+    // Add to current teach tags
+    setTeachTags(prev => [...prev, { skill, level: skillLevel }]);
+    setSearchTerm("");
+    
+    try {
+      // Check if skill exists in master list (case-insensitive)
+      const { data: existingTags } = await supabase
+        .from('tags')
+        .select('name')
+        .ilike('name', skill);
+      
+      // If skill doesn't exist in master list, add it
+      if (!existingTags || existingTags.length === 0) {
+        await supabase
+          .from('tags')
+          .insert([{ name: skill }]);
+        
+        // Update master tag list
+        await refreshMasterTagList();
+      }
+    } catch (error) {
+      console.error('Error adding skill to tags:', error);
+    }
   };
   const handleRemoveTeachSkill = (skillToRemove) => {
     setTeachTags(
@@ -270,15 +344,13 @@ function ProfileSetup() {
   const handleAddSuggestedSkill = (skillName) => {
     if (
       teachTags.some(
-        (tag) =>
-          (tag?.skill || tag).toString().toLowerCase() ===
-          skillName.toLowerCase()
+        tag => areTagsSimilar(tag?.skill || tag, skillName)
       )
     ) {
-      alert("คุณได้เพิ่มทักษะนี้ไปแล้ว");
+      alert("คุณได้เพิ่มทักษะนี้ไปแล้ว (หรือมีทักษะที่คล้ายกันอยู่แล้ว)");
       return;
     }
-    setTeachTags([...teachTags, { skill: skillName, level: "Beginner" }]);
+    setTeachTags(prev => [...prev, { skill: skillName, level: "Beginner" }]);
   };
   const toggleLearnTag = (tag) => {
     setLearnTags(
@@ -287,13 +359,68 @@ function ProfileSetup() {
         : [...learnTags, tag]
     );
   };
-  const handleAddCustomLearnTag = () => {
-    const tag = customLearnTag.trim();
-    if (tag && !learnTags.includes(tag)) setLearnTags([...learnTags, tag]);
-    setCustomLearnTag("");
+  const refreshMasterTagList = async () => {
+    try {
+      const { data: tags, error } = await supabase
+        .from('tags')
+        .select('name')
+        .order('name', { ascending: true });
+      
+      if (error) {
+        console.error('Error fetching tags:', error);
+        return [];
+      }
+      
+      const tagNames = tags ? tags.map(tag => tag.name) : [];
+      setMasterTagList(tagNames);
+      return tagNames;
+    } catch (error) {
+      console.error('Error refreshing tags:', error);
+      return [];
+    }
+  };
+
+  const handleAddCustomLearnTag = async () => {
+    const tag = learnSearchTerm.trim();
+    if (!tag) return; // Don't add empty tags
+    
+    // Check if tag already exists in current tags (normalized comparison)
+    const tagExists = learnTags.some(
+      existingTag => areTagsSimilar(existingTag, tag)
+    );
+    
+    if (tagExists) {
+      alert('คุณได้เพิ่มแท็กนี้ไปแล้ว (หรือมีแท็กที่คล้ายกันอยู่แล้ว)');
+      return;
+    }
+
+    // Add to current learn tags immediately for better UX
+    setLearnTags(prev => [...prev, tag]);
+    setLearnSearchTerm("");
+
+    try {
+      // Try to add the tag to the database
+      await supabase
+        .from('tags')
+        .insert([{ name: tag }])
+        .select();
+      
+      if (error && error.code !== '23505') { // Ignore duplicate key errors (code 23505)
+        console.error('Error adding tag:', error);
+      }
+      
+      // Refresh the master tag list
+      await refreshMasterTagList();
+    } catch (error) {
+      console.error('Error in handleAddCustomLearnTag:', error);
+    }
   };
   const handleAddSuggestedLearnTag = (skillName) => {
-    if (!learnTags.includes(skillName)) setLearnTags([...learnTags, skillName]);
+    if (!learnTags.some(tag => areTagsSimilar(tag, skillName))) {
+      setLearnTags(prev => [...prev, skillName]);
+    } else {
+      alert('คุณได้เพิ่มแท็กนี้ไปแล้ว (หรือมีแท็กที่คล้ายกันอยู่แล้ว)');
+    }
   };
   const handleProfilePicChange = (e) => {
     const file = e.target.files[0];
@@ -318,6 +445,18 @@ function ProfileSetup() {
     setCertFiles(
       files.map((file) => ({ file, preview: URL.createObjectURL(file) }))
     );
+  };
+
+  // Filter suggested tags based on search term
+  const filteredSuggestedTags = (term, currentTags) => {
+    return masterTagList
+      .filter(tag => 
+        tag.toLowerCase().includes(term.toLowerCase()) &&
+        !currentTags.some(t => 
+          areTagsSimilar(t?.skill || t, tag)
+        )
+      )
+      .slice(0, 5); // Limit to 5 suggestions for better UX
   };
 
   if (loading)
@@ -542,9 +681,10 @@ function ProfileSetup() {
               <input
                 type="text"
                 className="border-none p-2 rounded w-full focus:ring-0"
-                placeholder="เช่น React, การตลาดออนไลน์"
-                value={newSkill}
-                onChange={(e) => setNewSkill(e.target.value)}
+                placeholder="ค้นหาหรือเพิ่มทักษะที่ถนัด"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handleAddTeachSkill()}
               />
               <select
                 className="border p-2 rounded-lg bg-gray-50 text-sm"
@@ -564,6 +704,27 @@ function ProfileSetup() {
                 เพิ่ม
               </button>
             </div>
+            {searchTerm && (
+              <div className="absolute z-10 mt-1 w-full bg-white border rounded-md shadow-lg max-h-60 overflow-auto">
+                {filteredSuggestedTags(searchTerm, teachTags).length > 0 ? (
+                  filteredSuggestedTags(searchTerm, teachTags).map((tag) => (
+                    <div
+                      key={tag}
+                      className="p-2 hover:bg-gray-100 cursor-pointer"
+                      onClick={() => {
+                        setSearchTerm(tag);
+                      }}
+                    >
+                      {tag}
+                    </div>
+                  ))
+                ) : (
+                  <div className="p-2 text-gray-500">
+                    {searchTerm.length > 0 ? 'ไม่พบทักษะที่ค้นหา' : 'พิมพ์เพื่อค้นหาทักษะ'}
+                  </div>
+                )}
+              </div>
+            )}
             <div className="space-y-2">
               {teachTags.map((tag, index) => {
                 const skill = typeof tag === "string" ? tag : tag.skill;
@@ -605,13 +766,10 @@ function ProfileSetup() {
               </label>
               <div className="flex flex-wrap gap-2">
                 {masterTagList
-                  .filter(
-                    (masterSkill) =>
-                      !teachTags.some(
-                        (added) =>
-                          (added?.skill || added).toString().toLowerCase() ===
-                          masterSkill.toLowerCase()
-                      )
+                  .filter(skill => 
+                    !teachTags.some(tag => 
+                      (tag?.skill || tag).toString().toLowerCase() === skill.toLowerCase()
+                    )
                   )
                   .map((skill) => (
                     <button
@@ -623,6 +781,9 @@ function ProfileSetup() {
                       + {skill}
                     </button>
                   ))}
+                {masterTagList.length === 0 && (
+                  <p className="text-sm text-gray-500">ไม่มีทักษะแนะนำในขณะนี้</p>
+                )}
               </div>
             </div>
           </div>
@@ -632,21 +793,43 @@ function ProfileSetup() {
             <label className="block font-medium mb-2">
               ทักษะที่คุณอยากเรียน
             </label>
-            <div className="flex mt-2 gap-2">
-              <input
-                type="text"
-                className="border p-2 rounded-md w-full"
-                placeholder="เพิ่มทักษะที่สนใจ"
-                value={customLearnTag}
-                onChange={(e) => setCustomLearnTag(e.target.value)}
-              />
-              <button
-                type="button"
-                onClick={handleAddCustomLearnTag}
-                className="bg-amber-500 text-white px-4 rounded-md hover:bg-amber-600"
-              >
-                เพิ่ม
-              </button>
+            <div className="relative">
+              <div className="flex mt-2 gap-2">
+                <input
+                  type="text"
+                  className="border p-2 rounded-md w-full"
+                  placeholder="ค้นหาหรือเพิ่มทักษะที่สนใจ"
+                  value={learnSearchTerm}
+                  onChange={(e) => setLearnSearchTerm(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && handleAddCustomLearnTag()}
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCustomLearnTag}
+                  className="bg-amber-500 text-white px-4 rounded-md hover:bg-amber-600 whitespace-nowrap"
+                >
+                  เพิ่ม
+                </button>
+              </div>
+              {learnSearchTerm && (
+                <div className="absolute z-10 mt-1 w-full bg-white border rounded-md shadow-lg max-h-60 overflow-auto">
+                  {filteredSuggestedTags(learnSearchTerm, learnTags).length > 0 ? (
+                    filteredSuggestedTags(learnSearchTerm, learnTags).map((tag) => (
+                      <div 
+                        key={tag}
+                        className="p-2 hover:bg-gray-100 cursor-pointer"
+                        onClick={() => setLearnSearchTerm(tag)}
+                      >
+                        {tag}
+                      </div>
+                    ))
+                  ) : (
+                    <div className="p-2 text-gray-500">
+                      {learnSearchTerm.length > 0 ? 'ไม่พบทักษะที่ค้นหา' : 'พิมพ์เพื่อค้นหาทักษะ'}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
             <div className="flex flex-wrap gap-2 my-4">
               {learnTags.map((tag) => (
@@ -666,7 +849,11 @@ function ProfileSetup() {
               </label>
               <div className="flex flex-wrap gap-2">
                 {masterTagList
-                  .filter((masterSkill) => !learnTags.includes(masterSkill))
+                  .filter(skill => 
+                    !learnTags.some(tag => 
+                      tag.toString().toLowerCase() === skill.toLowerCase()
+                    )
+                  )
                   .map((skill) => (
                     <button
                       type="button"
@@ -677,6 +864,9 @@ function ProfileSetup() {
                       + {skill}
                     </button>
                   ))}
+                {masterTagList.length === 0 && (
+                  <p className="text-sm text-gray-500">ไม่มีทักษะแนะนำในขณะนี้</p>
+                )}
               </div>
             </div>
           </div>

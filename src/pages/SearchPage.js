@@ -19,6 +19,7 @@ function SearchPage() {
   const [districts, setDistricts] = useState([]);
   const [selectedProvince, setSelectedProvince] = useState(null);
   const [selectedDistrict, setSelectedDistrict] = useState(null);
+  const [userType, setUserType] = useState('all'); // 'mentor', 'mentee', or 'all'
 
   const [currentUserSkills, setCurrentUserSkills] = useState({
     teach: [],
@@ -108,11 +109,7 @@ function SearchPage() {
         )
         .neq("id", currentUser?.id || "");
 
-      if (searchTerm.trim()) {
-        query = query.contains("searchable_tags", [
-          searchTerm.trim().toLowerCase(),
-        ]);
-      }
+      // Apply province and district filters first
       if (selectedProvince?.value) {
         query = query.eq("province_id", selectedProvince.value);
       }
@@ -120,10 +117,40 @@ function SearchPage() {
         query = query.eq("district_id", selectedDistrict.value);
       }
 
-      const { data, error } = await query;
+      // Apply user type filter
+      if (userType === 'mentor') {
+        query = query.not('teach_tags', 'eq', '[]');
+      } else if (userType === 'mentee') {
+        query = query.not('learn_tags', 'eq', '[]');
+      }
 
+      // Execute the query
+      const { data, error } = await query;
       if (error) throw error;
-      setResults(data || []);
+
+      // Apply search term filter if any
+      let filteredResults = data || [];
+      if (searchTerm.trim()) {
+        const searchTermLower = searchTerm.trim().toLowerCase();
+
+        filteredResults = filteredResults.filter(profile => {
+          // Check teach_tags (array of objects with skill property)
+          const hasMatchingTeachTag = profile.teach_tags?.some(tag =>
+            tag.skill && tag.skill.toLowerCase().includes(searchTermLower)
+          );
+
+          // Check learn_tags (array of strings)
+          const hasMatchingLearnTag = profile.learn_tags?.some(tag =>
+            tag && tag.toLowerCase().includes(searchTermLower)
+          );
+
+          return hasMatchingTeachTag || hasMatchingLearnTag;
+        });
+      }
+
+      setResults(filteredResults);
+
+      // This part is now handled in the searchTerm condition above
     } catch (error) {
       console.error("เกิดข้อผิดพลาดในการค้นหา:", error.message);
     } finally {
@@ -134,7 +161,7 @@ function SearchPage() {
   return (
     <div className="container mx-auto px-6 py-12 min-h-screen">
       <h1 className="text-3xl font-bold text-center mb-8">
-        ค้นหา Mentor หรือ Mentee
+        {searchTerm.trim() ? `ค้นหา ${searchTerm}` : "ค้นหา Mentor หรือ Mentee"}
       </h1>
 
       <form onSubmit={handleSearch} className="max-w-2xl mx-auto mb-12">
@@ -155,28 +182,84 @@ function SearchPage() {
           </button>
         </div>
 
-        <div className="flex flex-col md:flex-row gap-2 mt-4">
-          <Select
-            className="w-full"
-            options={provinces}
-            value={selectedProvince}
-            onChange={setSelectedProvince}
-            placeholder="ฟิลเตอร์ตามจังหวัด..."
-            isClearable
-          />
-          <Select
-            className="w-full"
-            options={districts}
-            value={selectedDistrict}
-            onChange={setSelectedDistrict}
-            placeholder="ฟิลเตอร์ตามอำเภอ..."
-            isClearable
-            isDisabled={!selectedProvince}
-          />
+        <div className="flex flex-col gap-2 mt-4">
+          <div className="flex flex-col md:flex-row gap-2">
+            <Select
+              className="w-full"
+              options={provinces}
+              value={selectedProvince}
+              onChange={setSelectedProvince}
+              placeholder="ฟิลเตอร์ตามจังหวัด..."
+              isClearable
+            />
+            <Select
+              className="w-full"
+              options={districts}
+              value={selectedDistrict}
+              onChange={setSelectedDistrict}
+              placeholder="ฟิลเตอร์ตามอำเภอ..."
+              isClearable
+              isDisabled={!selectedProvince}
+            />
+          </div>
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setUserType('all')}
+              className={`flex-1 py-2 px-4 rounded-lg border ${userType === 'all'
+                  ? 'bg-cyan-600 text-white border-cyan-600'
+                  : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                }`}
+            >
+              ทั้งหมด
+            </button>
+            <button
+              type="button"
+              onClick={() => setUserType('mentor')}
+              className={`flex-1 py-2 px-4 rounded-lg border ${userType === 'mentor'
+                  ? 'bg-blue-600 text-white border-blue-600'
+                  : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                }`}
+            >
+              ครูผู้สอน (Mentor)
+            </button>
+            <button
+              type="button"
+              onClick={() => setUserType('mentee')}
+              className={`flex-1 py-2 px-4 rounded-lg border ${userType === 'mentee'
+                  ? 'bg-purple-600 text-white border-purple-600'
+                  : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                }`}
+            >
+              ผู้เรียน (Mentee)
+            </button>
+          </div>
         </div>
       </form>
 
       <div className="max-w-4xl mx-auto">
+        {/* กล่องคำแนะนำ */}
+        {searched && results.length > 0 && (
+          <div className="mb-6 p-4 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-600">
+            <h4 className="font-semibold text-gray-800 mb-2">💡 คำแนะนำ:</h4>
+            <ul className="list-disc list-inside space-y-1">
+              <li>
+                <span className="px-2 py-0.5 rounded-md bg-green-200 text-green-800 font-semibold">
+                  ป้ายสีเขียว
+                </span>{" "}
+                หมายถึง "ทักษะที่เขาสอน" ตรงกับ "สิ่งที่คุณอยากเรียน"
+              </li>
+              <li>
+                <span className="px-2 py-0.5 rounded-md bg-purple-200 text-purple-800 font-semibold">
+                  ป้ายสีม่วง
+                </span>{" "}
+                หมายถึง "ทักษะที่เขาอยากเรียน" ตรงกับ "สิ่งที่คุณสอนได้"
+                (Win-Win! 🤝)
+              </li>
+            </ul>
+          </div>
+        )}
         {loading && <p className="text-center">กำลังค้นหา...</p>}
 
         {!loading && searched && results.length === 0 && (
@@ -228,19 +311,17 @@ function SearchPage() {
                       <div
                         key={tagObj.skill}
                         title={tagObj.level}
-                        className={`text-xs font-medium px-2 py-1 rounded-full flex items-center gap-1.5 ${
-                          isMatchForMe
+                        className={`text-xs font-medium px-2 py-1 rounded-full flex items-center gap-1.5 ${isMatchForMe
                             ? "bg-green-200 text-green-800 ring-1 ring-green-400"
                             : "bg-blue-100 text-blue-800"
-                        }`}
+                          }`}
                       >
                         <span>{tagObj.skill}</span>
                         <span
-                          className={`text-xs font-bold w-4 h-4 flex items-center justify-center rounded-full ${
-                            isMatchForMe
+                          className={`text-xs font-bold w-4 h-4 flex items-center justify-center rounded-full ${isMatchForMe
                               ? "bg-green-500 text-white"
                               : "bg-blue-500 text-white"
-                          }`}
+                            }`}
                         >
                           {tagObj.level.substring(0, 1)}
                         </span>
@@ -267,11 +348,10 @@ function SearchPage() {
                     return (
                       <span
                         key={tag}
-                        className={`text-xs font-medium px-2 py-1 rounded-full ${
-                          isMatchForThem
+                        className={`text-xs font-medium px-2 py-1 rounded-full ${isMatchForThem
                             ? "bg-purple-200 text-purple-800 ring-1 ring-purple-400"
                             : "bg-amber-100 text-amber-800"
-                        }`}
+                          }`}
                       >
                         {tag}
                       </span>

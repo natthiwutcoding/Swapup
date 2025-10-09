@@ -5,50 +5,52 @@ import logo from '../assets/logo.png';
 
 function SignIn() {
   const navigate = useNavigate();
-  const [formData, setFormData] = useState({
-    email: '',
-    password: '',
-    remember: false,
-  });
+
+  // --- Sign in states ---
+  const [formData, setFormData] = useState({ email: '', password: '', remember: false });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  // --- Forgot password (alert/prompt) states ---
+  const [resetLoading, setResetLoading] = useState(false);
 
   useEffect(() => {
     const rememberedEmail = localStorage.getItem('rememberedEmail');
     if (rememberedEmail) {
-      setFormData((prev) => ({
-        ...prev,
-        email: rememberedEmail,
-        remember: true,
-      }));
+      setFormData((prev) => ({ ...prev, email: rememberedEmail, remember: true }));
     }
   }, []);
 
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
-    setFormData((prev) => ({
-      ...prev,
-      [name]: type === 'checkbox' ? checked : value,
-    }));
+    setFormData((prev) => ({ ...prev, [name]: type === 'checkbox' ? checked : value }));
   };
 
+  // ❗ลืมรหัสผ่าน: ใช้ window.prompt + window.alert
   const handleForgotPassword = async () => {
-    const email = prompt("กรุณากรอกอีเมลของคุณเพื่อรีเซ็ตรหัสผ่าน:");
-    if (!email) return;
+    const defaultEmail = formData.email?.trim() || '';
+    const input = window.prompt('กรอกอีเมลของบัญชีที่ต้องการรีเซ็ตรหัสผ่าน', defaultEmail);
+    if (!input) return; // กดยกเลิก/เว้นว่าง
 
-    setLoading(true);
+    const email = input.trim();
+    // ตรวจรูปแบบอีเมลแบบง่าย
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      window.alert('รูปแบบอีเมลไม่ถูกต้อง');
+      return;
+    }
+
+    setResetLoading(true);
     setError('');
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: `${window.location.origin}/update-password`, // ใช้ origin ปัจจุบัน
+      const { error: resetErr } = await supabase.auth.resetPasswordForEmail(email, {
+        redirectTo: `${window.location.origin}/update-password`,
       });
-      if (error) throw error;
-      alert('ตรวจสอบอีเมลของคุณสำหรับลิงก์รีเซ็ตรหัสผ่าน');
+      if (resetErr) throw resetErr;
+      window.alert('ส่งลิงก์รีเซ็ตรหัสผ่านแล้ว กรุณาเช็คอีเมลของคุณ');
     } catch (err) {
-      console.error("Error sending password reset email:", err.message);
-      setError("ไม่สามารถส่งอีเมลรีเซ็ตรหัสผ่านได้");
+      window.alert('ไม่สามารถส่งลิงก์รีเซ็ตรหัสผ่านได้: ' + (err?.message || 'ไม่ทราบสาเหตุ'));
     } finally {
-      setLoading(false);
+      setResetLoading(false);
     }
   };
 
@@ -64,8 +66,8 @@ function SignIn() {
       });
 
       if (signInError) throw signInError;
-      if (!user) throw new Error("ไม่สามารถยืนยันตัวตนผู้ใช้ได้");
-      
+      if (!user) throw new Error('ไม่สามารถยืนยันตัวตนผู้ใช้ได้');
+
       if (formData.remember) {
         localStorage.setItem('rememberedEmail', formData.email);
       } else {
@@ -76,21 +78,16 @@ function SignIn() {
         .from('profiles')
         .select('id')
         .eq('id', user.id)
-        .maybeSingle(); // ใช้ maybeSingle() ป้องกัน error
-      
+        .maybeSingle();
+
       if (profileError) throw profileError;
 
-      if (profile) {
-        navigate('/home');
-      } else {
-        navigate('/profile-setup');
-      }
-
+      navigate(profile ? '/home' : '/profile-setup');
     } catch (err) {
-      console.error("Sign in process error:", err.message);
-      if (err.message.includes('Invalid login credentials')) {
+      const msg = err?.message || '';
+      if (msg.includes('Invalid login credentials')) {
         setError('อีเมลหรือรหัสผ่านไม่ถูกต้อง');
-      } else if (err.message.includes('Email not confirmed')) {
+      } else if (msg.includes('Email not confirmed')) {
         setError('กรุณายืนยันอีเมลของคุณก่อนเข้าสู่ระบบ');
       } else {
         setError('เกิดข้อผิดพลาดในการเข้าสู่ระบบ');
@@ -102,11 +99,7 @@ function SignIn() {
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-r from-green-200 via-blue-100 to-yellow-100 relative">
-      <img
-        src={logo}
-        alt="SwapUp Logo"
-        className="absolute top-5 left-5 w-24 h-24 object-contain"
-      />
+      <img src={logo} alt="SwapUp Logo" className="absolute top-5 left-5 w-24 h-24 object-contain" />
 
       <button
         onClick={() => navigate('/signup')}
@@ -128,6 +121,7 @@ function SignIn() {
             onChange={handleChange}
             required
             className="w-full p-2 border rounded"
+            autoComplete="email"
           />
           <input
             type="password"
@@ -137,6 +131,7 @@ function SignIn() {
             onChange={handleChange}
             required
             className="w-full p-2 border rounded"
+            autoComplete="current-password"
           />
 
           {error && <p className="text-red-500 text-sm text-center">{error}</p>}
@@ -152,12 +147,14 @@ function SignIn() {
               />
               <span>จำฉันไว้ในระบบ</span>
             </label>
+
             <button
               type="button"
               onClick={handleForgotPassword}
-              className="text-blue-600 hover:underline"
+              disabled={resetLoading}
+              className={`text-blue-600 hover:underline ${resetLoading ? 'opacity-60 cursor-not-allowed' : ''}`}
             >
-              ลืมรหัสผ่าน?
+              {resetLoading ? 'กำลังส่งลิงก์…' : 'ลืมรหัสผ่าน?'}
             </button>
           </div>
 
@@ -171,11 +168,11 @@ function SignIn() {
             {loading ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบ'}
           </button>
         </form>
-        
+
         <div className="my-4 flex items-center gap-4">
-            <hr className="flex-grow border-gray-300" />
-            <span className="text-gray-500 text-sm">หรือเข้าสู่ระบบด้วย</span>
-            <hr className="flex-grow border-gray-300" />
+          <hr className="flex-grow border-gray-300" />
+          <span className="text-gray-500 text-sm">หรือเข้าสู่ระบบด้วย</span>
+          <hr className="flex-grow border-gray-300" />
         </div>
 
         <div className="flex justify-center gap-6">
@@ -187,9 +184,10 @@ function SignIn() {
           </button>
         </div>
       </div>
+
       <footer className="absolute bottom-5 text-center text-xs text-gray-600">
         © 2021 - 2025 All Rights Reserved. SwapUp
-     </footer>
+      </footer>
     </div>
   );
 }

@@ -1,108 +1,194 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../utils/supabaseClient';
+import { uploadFileToCloudinary } from '../utils/cloudinary';
 
 const SimpleRealtimeChat = ({ chatId, currentUserId }) => {
   const [messages, setMessages] = useState([]);
   const [newMessage, setNewMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
+  const fileInputRef = useRef(null);
 
   // Fetch messages
   useEffect(() => {
     if (!chatId) return;
 
+    let isMounted = true;
+
     const fetchMessages = async () => {
-      console.log('Fetching messages for chat:', chatId);
-      const { data, error } = await supabase
-        .from('messages')
-        .select('*')
-        .eq('chat_id', chatId)
-        .order('created_at', { ascending: true });
-      
-      if (error) {
-        console.error('Error fetching messages:', error);
-      } else {
-        console.log('Messages fetched:', data);
+      try {
+        const { data, error } = await supabase
+          .from('messages')
+          .select('*')
+          .eq('chat_id', chatId)
+          .order('created_at', { ascending: true });
+        
+        if (!isMounted) return;
+        
+        if (error) {
+          console.error('Error fetching messages:', error);
+          return;
+        }
+        
         setMessages(data || []);
+      } catch (err) {
+        console.error('Unexpected error:', err);
       }
     };
 
     fetchMessages();
+    
+    return () => {
+      isMounted = false;
+    };
   }, [chatId]);
 
   // Real-time subscription
   useEffect(() => {
     if (!chatId) return;
 
-    console.log('Setting up real-time subscription for chat:', chatId);
+    let isMounted = true;
+    let channel;
 
-    const channel = supabase
-      .channel(`simple-chat-${chatId}`)
-      .on('postgres_changes', {
-        event: 'INSERT',
-        schema: 'public',
-        table: 'messages',
-        filter: `chat_id=eq.${chatId}`
-      }, (payload) => {
-        console.log('NEW MESSAGE RECEIVED:', payload.new);
-        setMessages(prev => {
-          // Check if message already exists
-          const exists = prev.some(msg => msg.id === payload.new.id);
-          if (!exists) {
-            console.log('Adding new message to state');
-            return [...prev, payload.new];
+    const setupRealtime = async () => {
+      try {
+        // Create a simple channel without presence for basic chat
+        channel = supabase.channel(`simple-chat-${chatId}`);
+
+        // Handle new messages
+        channel
+          .on('postgres_changes', {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'messages',
+            filter: `chat_id=eq.${chatId}`
+          }, (payload) => {
+            if (!isMounted) return;
+            
+            setMessages(prev => {
+              const exists = prev.some(msg => msg.id === payload.new.id);
+              return exists ? prev : [...prev, payload.new];
+            });
+          });
+
+        // Subscribe to the channel
+        const subscription = channel.subscribe(status => {
+          if (status === 'CHANNEL_ERROR') {
+            console.error('Channel error, attempting to resubscribe...');
           }
-          console.log('Message already exists, skipping');
-          return prev;
         });
-      })
-      .on('postgres_changes', {
-        event: 'UPDATE',
-        schema: 'public',
-        table: 'messages',
-        filter: `chat_id=eq.${chatId}`
-      }, (payload) => {
-        console.log('MESSAGE UPDATED:', payload.new);
-        setMessages(prev => prev.map(msg => 
-          msg.id === payload.new.id ? payload.new : msg
-        ));
-      })
-      .subscribe((status) => {
-        console.log('Subscription status:', status);
-      });
 
+        return () => {
+          if (subscription) {
+            supabase.removeChannel(subscription);
+          }
+        };
+        
+      } catch (err) {
+        console.error('Error setting up real-time subscription:', err);
+      }
+    };
+
+    // Setup real-time updates
+    const cleanup = setupRealtime();
+
+    // Cleanup function
     return () => {
-      console.log('Cleaning up subscription');
-      supabase.removeChannel(channel);
+      isMounted = false;
+      if (typeof cleanup === 'function') {
+        cleanup();
+      }
     };
   }, [chatId]);
 
-  const sendMessage = async () => {
-    if (!newMessage.trim() || !chatId || !currentUserId || isLoading) return;
+  const handleFileChange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
 
+    // Check file type
+    if (!file.type.startsWith('video/')) {
+      alert('กรุณาอัปโหลดไฟล์วิดีโอเท่านั้น (เช่น .mp4, .mov)');
+      return;
+    }
+
+    // Check file size (50MB limit)
+    const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
+    if (file.size > MAX_FILE_SIZE) {
+      alert(`ขนาดไฟล์วิดีโอต้องไม่เกิน ${MAX_FILE_SIZE / (1024 * 1024)}MB`);
+      return;
+    }
+
+    setIsUploading(true);
+    
+    try {
+      console.log('Starting video upload...');
+      const videoUrl = await uploadFileToCloudinary(file);
+      
+      console.log('Video uploaded, saving message...');
+      const { error } = await supabase
+        .from('messages')
+        .insert({
+          chat_id: chatId,
+          sender_id: currentUserId,
+          type: 'video',
+          content: videoUrl,
+          metadata: {
+            fileName: file.name,
+            fileSize: file.size,
+            fileType: file.type,
+            source: 'cloudinary',
+            uploadedAt: new Date().toISOString()
+          },
+          created_at: new Date().toISOString()
+        });
+
+      if (error) throw error;
+      
+      console.log('Message with video saved successfully');
+      
+    } catch (error) {
+      console.error('Error in handleFileChange:', error);
+      
+      let errorMessage = 'อัปโหลดวิดีโอไม่สำเร็จ';
+      
+      if (error.message.includes('timed out')) {
+        errorMessage = 'การอัปโหลดใช้เวลานานเกินไป กรุณาลองใหม่อีกครั้ง';
+      } else if (error.message.includes('internet connection')) {
+        errorMessage = 'ไม่สามารถเชื่อมต่อกับเซิร์ฟเวอร์ได้ กรุณาตรวจสอบการเชื่อมต่ออินเทอร์เน็ต';
+      } else if (error.message.includes('413')) {
+        errorMessage = 'ขนาดไฟล์ใหญ่เกินไป กรุณาเลือกไฟล์ที่เล็กกว่า';
+      }
+      
+      alert(`${errorMessage} (${error.message || 'ไม่ทราบสาเหตุ'})`);
+    } finally {
+      setIsUploading(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
+  };
+
+  const sendMessage = async () => {
+    if ((!newMessage.trim() && !isUploading) || !chatId || !currentUserId || isLoading) return;
+
+    const messageToSend = newMessage.trim();
+    setNewMessage('');
     setIsLoading(true);
-    console.log('Sending message:', newMessage);
 
     try {
-      const { data, error } = await supabase
+      await supabase
         .from('messages')
         .insert({
           chat_id: chatId,
           sender_id: currentUserId,
           type: 'text',
-          content: newMessage.trim()
-        })
-        .select();
-
-      if (error) {
-        console.error('Error sending message:', error);
-        alert('Error sending message: ' + error.message);
-      } else {
-        console.log('Message sent successfully:', data);
-        setNewMessage('');
-      }
+          content: messageToSend,
+          created_at: new Date().toISOString()
+        });
     } catch (err) {
-      console.error('Unexpected error:', err);
-      alert('Unexpected error: ' + err.message);
+      console.error('Error sending message:', err);
+      setNewMessage(messageToSend);
+      alert('Failed to send message. Please try again.');
     } finally {
       setIsLoading(false);
     }
@@ -126,13 +212,33 @@ const SimpleRealtimeChat = ({ chatId, currentUserId }) => {
         {messages.map((msg) => (
           <div
             key={msg.id}
-            className={`p-2 rounded-lg max-w-xs ${
+            className={`p-2 rounded-lg max-w-lg ${
               msg.sender_id === currentUserId
                 ? 'bg-blue-500 text-white ml-auto'
                 : 'bg-gray-200 text-gray-800'
             }`}
           >
-            <p className="text-sm">{msg.content}</p>
+            {msg.type === 'video' ? (
+              <div className="mt-1">
+                <video 
+                  controls 
+                  className="max-w-full rounded-lg"
+                  onError={(e) => {
+                    e.target.parentNode.innerHTML = 'ไม่สามารถโหลดวิดีโอได้';
+                  }}
+                  preload="metadata"
+                  poster={msg.content.replace(/\.(mp4|mov|webm)$/, '.jpg')} // Try to show thumbnail if available
+                >
+                  <source src={msg.content} type="video/mp4" />
+                  เบราว์เซอร์ของคุณไม่รองรับการเล่นวิดีโอ
+                </video>
+                <p className="text-xs mt-1 truncate">
+                  {msg.metadata?.fileName || 'Video'}
+                </p>
+              </div>
+            ) : (
+              <p className="text-sm break-words">{msg.content}</p>
+            )}
             <p className="text-xs opacity-70 mt-1">
               {new Date(msg.created_at).toLocaleTimeString()}
             </p>
@@ -140,23 +246,48 @@ const SimpleRealtimeChat = ({ chatId, currentUserId }) => {
         ))}
       </div>
 
-      <div className="p-3 border-t flex gap-2">
-        <input
-          type="text"
-          value={newMessage}
-          onChange={(e) => setNewMessage(e.target.value)}
-          onKeyPress={handleKeyPress}
-          placeholder="Type a message..."
-          className="flex-1 p-2 border rounded-lg focus:ring-2 focus:ring-blue-500"
-          disabled={isLoading}
-        />
-        <button
-          onClick={sendMessage}
-          disabled={!newMessage.trim() || isLoading}
-          className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 disabled:bg-gray-400"
-        >
-          {isLoading ? 'Sending...' : 'Send'}
-        </button>
+      <div className="p-3 border-t flex flex-col gap-2">
+        <div className="flex gap-2">
+          <input
+            type="text"
+            value={newMessage}
+            onChange={(e) => setNewMessage(e.target.value)}
+            onKeyPress={handleKeyPress}
+            placeholder="Type a message..."
+            className="flex-1 p-2 border rounded-lg focus:ring-2 focus:ring-blue-500"
+            disabled={isLoading || isUploading}
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="px-4 py-2 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 disabled:bg-gray-100 disabled:text-gray-400"
+            disabled={isLoading || isUploading}
+            title="Attach video"
+          >
+            <input
+              type="file"
+              ref={fileInputRef}
+              onChange={handleFileChange}
+              accept="video/*"
+              className="hidden"
+              disabled={isUploading}
+            />
+            🎥
+          </button>
+          <button
+            onClick={sendMessage}
+            disabled={(!newMessage.trim() && !isUploading) || isLoading}
+            className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600 disabled:bg-gray-400"
+          >
+            {isLoading ? 'Sending...' : 'Send'}
+          </button>
+        </div>
+        {isUploading && (
+          <div className="text-sm text-gray-500 flex items-center">
+            <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-500 mr-2"></div>
+            Uploading video...
+          </div>
+        )}
       </div>
     </div>
   );

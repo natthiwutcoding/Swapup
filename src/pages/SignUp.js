@@ -44,7 +44,7 @@ function SignUp() {
     setLoading(true);
 
     try {
-      const { data, error } = await supabase.auth.signUp({
+       const { error } = await supabase.auth.signUp({
         email: formData.email,
         password: formData.password,
         options: {
@@ -137,7 +137,7 @@ function SignUp() {
               onChange={handleChange}
             />
             <span>
-              I agree to the <a href="#" className="text-blue-600 underline">Terms of Service</a> and <a href="#" className="text-blue-600 underline">Privacy Policy</a>.
+              I agree to the <button type="button" onClick={() => window.alert('Terms of Service will be shown here')} className="text-blue-600 underline hover:text-blue-800">Terms of Service</button> and <button type="button" onClick={() => window.alert('Privacy Policy will be shown here')} className="text-blue-600 underline hover:text-blue-800">Privacy Policy</button>.
             </span>
           </label>
 

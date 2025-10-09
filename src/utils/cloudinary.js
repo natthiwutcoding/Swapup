@@ -1,22 +1,37 @@
-import axios from "axios";
+// src/utils/cloudinary.js
+export async function uploadFileToCloudinary(
+  file,
+  { folder = 'swapup', cloudName, uploadPreset } = {}
+) {
+  // ใช้ค่าที่ส่งเข้ามาก่อน แล้วค่อย fallback ไป ENV (CRA/Next/Vite)
+  const viteEnv = (typeof import.meta !== 'undefined' && import.meta.env) ? import.meta.env : {};
+  const cn =
+    cloudName ||
+    process.env.REACT_APP_CLOUDINARY_CLOUD_NAME ||
+    viteEnv.VITE_CLOUDINARY_CLOUD_NAME ||
+    process.env.NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME;
 
-// เปลี่ยนชื่อฟังก์ชันให้สื่อความหมายมากขึ้น
-export const uploadFileToCloudinary = async (file) => {
-  const formData = new FormData();
-  formData.append("file", file);
-  formData.append("upload_preset", "swapup_unsigned");
-  
-  // 👇 **บรรทัดที่เพิ่มเข้ามา:** บอกให้ Cloudinary ตรวจจับประเภทไฟล์เอง
-  formData.append("resource_type", "auto"); 
+  const up =
+    uploadPreset ||
+    process.env.REACT_APP_CLOUDINARY_UPLOAD_PRESET ||
+    viteEnv.VITE_CLOUDINARY_UPLOAD_PRESET ||
+    process.env.NEXT_PUBLIC_CLOUDINARY_UPLOAD_PRESET;
 
-  try {
-    const res = await axios.post(
-      "https://api.cloudinary.com/v1_1/djyctshoy/upload", // อย่าลืมใส่ cloud_name ของคุณ
-      formData
-    );
-    return res.data.secure_url;
-  } catch (error) {
-    console.error("Upload to Cloudinary failed:", error);
-    return null;
+  console.log('Cloudinary params (util)', { cn, up });
+
+  if (!cn || !up) {
+    console.error('⛔ Cloudinary ENV missing', { cn, up });
+    throw new Error('Cloudinary configuration is missing. Please set CLOUDINARY_CLOUD_NAME & UPLOAD_PRESET env vars.');
   }
-};
+
+  const url = `https://api.cloudinary.com/v1_1/${cn}/auto/upload`;
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('upload_preset', up);
+  if (folder) formData.append('folder', folder);
+
+  const res = await fetch(url, { method: 'POST', body: formData });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.error?.message || 'Cloudinary upload failed');
+  return data.secure_url;
+}
